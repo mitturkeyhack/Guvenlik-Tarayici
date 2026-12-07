@@ -1,0 +1,144 @@
+name: Derle, Test Et ve Yayınla
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  unit-test:
+    name: Birim testleri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: gradlew çalıştırılabilir yap
+        run: chmod +x gradlew
+
+      - name: Birim testlerini çalıştır
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+  build-apk:
+    name: APK derle
+    needs: unit-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: gradlew çalıştırılabilir yap
+        run: chmod +x gradlew
+
+      - name: Debug APK derle
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: APK'yı artifact olarak sakla (bir sonraki iş için)
+        uses: actions/upload-artifact@v4
+        with:
+          name: guvenlik-tarayici-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+  emulator-test:
+    name: Emülatörde uygulamayı aç ve dene
+    needs: build-apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: gradlew çalıştırılabilir yap
+        run: chmod +x gradlew
+
+      - name: KVM hızlandırmasını etkinleştir
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: AVD önbelleği
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-34
+
+      - name: Emülatörde uygulamayı aç, ana ekranı kontrol et
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: ./gradlew connectedDebugAndroidTest --stacktrace
+
+      - name: Test raporlarını sakla
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-test-raporu
+          path: app/build/reports/androidTests/connected
+          retention-days: 7
+
+  release:
+    name: GitHub Releases'e yayınla
+    needs: emulator-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: APK'yı indir
+        uses: actions/download-artifact@v4
+        with:
+          name: guvenlik-tarayici-apk
+          path: dist
+
+      - name: Sürüm numarasını oku
+        id: version
+        run: |
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Releases dosyasını yeniden adlandır
+        run: cp dist/app-debug.apk dist/Guvenlik-Tarayici.apk
+
+      - name: GitHub Release oluştur
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.name }}-${{ github.run_number }}
+          name: Güvenlik Tarayıcı v${{ steps.version.outputs.name }} (derleme ${{ github.run_number }})
+          body: |
+            Emülatörde açılıp ana ekranı test edildikten sonra otomatik olarak yayınlandı.
+            Kurulum: Telefonda "Bilinmeyen kaynaklardan yükleme" iznini açıp bu APK'yı indirip kurun.
+          files: dist/Guvenlik-Tarayici.apk
+          generate_release_notes: false
